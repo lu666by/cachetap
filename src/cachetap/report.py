@@ -75,6 +75,11 @@ class Style:
         return "".join(codes) + text + RESET
 
 
+def lost_text(value: float | None, tokens: int) -> str:
+    """Money lost, or the tokens lost when the model has no price."""
+    return money(value) if value is not None else f"{tokens:,} tok"
+
+
 def money(value: float | None) -> str:
     if value is None:
         return "$?"
@@ -163,7 +168,8 @@ class ModelRow:
     prompt_tokens: int
     read_share: float
     cost: float | None  # None when no request of this model had a known price
-    lost: float
+    lost: float | None  # likewise
+    lost_tokens: int  # prompt tokens that could have been cache reads
     unread: int  # requests whose cache writes no later request read
     premium: float  # what those unread writes cost over plain input
 
@@ -185,6 +191,7 @@ def summarize(findings: Sequence[Finding]) -> tuple[list[ModelRow], list[Group]]
         m["cost"] += f.cost or 0.0
         m["unknown"] += f.cost is None
         m["lost"] += f.lost or 0.0
+        m["lost_tokens"] += f.lost_tokens
         m["premium"] += f.premium
         m["unread"] += f.unread
         if f.cause and f.status in ("miss", "partial"):
@@ -200,7 +207,8 @@ def summarize(findings: Sequence[Finding]) -> tuple[list[ModelRow], list[Group]]
             prompt_tokens=int(m["prompt"]),
             read_share=m["read"] / m["prompt"] if m["prompt"] else 0.0,
             cost=None if m["unknown"] == m["requests"] else m["cost"],
-            lost=m["lost"],
+            lost=None if m["unknown"] == m["requests"] else m["lost"],
+            lost_tokens=int(m["lost_tokens"]),
             unread=int(m["unread"]),
             premium=m["premium"],
         )
@@ -230,7 +238,7 @@ def report(findings: Sequence[Finding], records: dict[int, Record], style: Style
     for r in rows:
         out.append(
             f"{r.model[:28]:<28} {r.requests:>8,} {r.prompt_tokens:>14,} "
-            f"{r.read_share:>16.1%} {money(r.cost):>10} {money(r.lost):>10}"
+            f"{r.read_share:>16.1%} {money(r.cost):>10} {lost_text(r.lost, r.lost_tokens):>10}"
         )
     statuses: defaultdict[str, int] = defaultdict(int)
     for f in analyzed:
@@ -248,7 +256,7 @@ def report(findings: Sequence[Finding], records: dict[int, Record], style: Style
         out.append(style("Where the cache fell short", BOLD) + style(" (by money lost)", DIM))
         for g in groups[:12]:
             ids = " ".join(f"#{i}" for i in g.ids[:4]) + (" …" if len(g.ids) > 4 else "")
-            lost = money(g.lost) if g.lost else f"{g.tokens:,} tok"
+            lost = lost_text(g.lost or None, g.tokens)
             out.append(f"  {lost:>9}  {g.label:<58} {len(g.ids):>4} × {style(ids, DIM)}")
         top = groups[0]
         out.append("")

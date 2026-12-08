@@ -126,3 +126,24 @@ def test_run_wraps_a_command(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     assert "3 requests" in err
     assert "an ID changed in `system[0]`" in err
     assert len(fake.fake.requests) == 3
+
+
+def test_models_without_a_price_report_tokens_lost(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def go() -> None:
+        async with Harness(tmp_path) as h:
+            stamps = ["12:26:00", "12:27:01", "12:28:02"]
+            for body in claude_turns(3, stamp=lambda t: stamps[t], model="claude-sonnet-4-6"):
+                body["model"] = "my-own-model"
+                await h.claude(body)
+
+    run(go())
+    db = str(tmp_path / "cachetap.db")
+    assert main(["report", "--db", db, "--rules", "anthropic", "--no-color"]) == 0
+    out = capsys.readouterr().out
+    row = next(line for line in out.splitlines() if line.startswith("my-own-model"))
+    assert "$?" in row and " tok" in row and "$0.0000" not in row
+    assert main(["report", "--db", db, "--rules", "anthropic", "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["models"][0]["lost"] is None and doc["models"][0]["lost_tokens"] > 0

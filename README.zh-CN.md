@@ -44,6 +44,19 @@ Run `cachetap explain 5` to see the change.
 <sub>这段输出来自测试套件里模拟的 Claude API（`tests/fake_upstream.py`），所以 token 数很小。
 [CI 里的 `demo` 任务](.github/workflows/ci.yml)每次推送都会在 cachetap 后面跑一个真实模型。</sub>
 
+## 在真实模型上
+
+CI 里的 `demo` 任务在 CPU 机器上用 [nanoserve](https://github.com/lu666by/nanoserve) 部署
+SmolLM2-135M，前面接上 cachetap，然后把 [`examples/agent_loop.py`](examples/agent_loop.py) 跑两遍：
+第一遍把当前时间放在系统提示词里，第二遍放在最新一条消息里。各 6 轮，以下是第一次提交时的运行结果：
+
+| 时间放在哪里 | 来自缓存的提示词 token | 首 token 延迟（第 2–6 轮） |
+|---|---:|---:|
+| 系统提示词 | 1.6% | 3.35–3.96 秒 |
+| 最新一条消息 | 82.5% | 0.22–0.24 秒 |
+
+第一遍的 5 次未命中，cachetap 给出的原因都是同一个：`messages[0].content` 里的时间戳变了。
+
 ## 为什么需要它
 
 在大多数 Claude 模型上，缓存读取只收输入价格的十分之一（有些模型更低），OpenAI 上是一半或更低；

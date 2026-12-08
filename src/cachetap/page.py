@@ -7,7 +7,7 @@ import time
 from collections.abc import Sequence
 
 from .analyze import Finding
-from .report import LABELS, money, summarize
+from .report import LABELS, lost_text, money, summarize
 from .store import Record
 
 CSS = """
@@ -89,7 +89,10 @@ def render(findings: Sequence[Finding], records: dict[int, Record], source: str 
     prompt = sum(f.usage.prompt for f in analyzed if f.usage)
     read = sum(f.usage.cache_read for f in analyzed if f.usage)
     cost = sum(f.cost or 0.0 for f in analyzed)
-    lost = sum(f.lost or 0.0 for f in analyzed)
+    priced = any(f.cost is not None for f in analyzed)
+    lost = lost_text(
+        sum(f.lost or 0.0 for f in analyzed) if priced else None, sum(f.lost_tokens for f in analyzed)
+    )
     misses = sum(1 for f in analyzed if f.status in ("miss", "partial"))
     when = ""
     if analyzed:
@@ -107,7 +110,7 @@ def render(findings: Sequence[Finding], records: dict[int, Record], source: str 
         f"<div class=tile><span class=muted>requests</span><b>{len(analyzed):,}</b></div>",
         f"<div class=tile><span class=muted>read from cache</span><b>{(read / prompt if prompt else 0):.1%}</b></div>",
         f"<div class=tile><span class=muted>cost</span><b>{_e(money(cost))}</b></div>",
-        f'<div class=tile><span class=muted>lost to misses</span><b class="miss">{_e(money(lost))}</b></div>',
+        f'<div class=tile><span class=muted>lost to misses</span><b class="miss">{_e(lost)}</b></div>',
         f"<div class=tile><span class=muted>misses explained</span><b>{misses:,}</b></div>",
         "</div>",
         "<h2>Prompt tokens per request</h2>",
@@ -126,7 +129,7 @@ def render(findings: Sequence[Finding], records: dict[int, Record], source: str 
             ids = " ".join(f'<a href="#r{i}">#{i}</a>' for i in g.ids[:6])
             out.append(
                 f"<tr><td>{_e(g.label)}<div class=muted>{ids}</div></td><td class=n>{len(g.ids)}</td>"
-                f'<td class="n miss">{_e(money(g.lost) if g.lost else f"{g.tokens:,} tok")}</td><td>{_e(g.fix)}</td></tr>'
+                f'<td class="n miss">{_e(lost_text(g.lost or None, g.tokens))}</td><td>{_e(g.fix)}</td></tr>'
             )
         out.append("</table>")
     out.append(
@@ -137,7 +140,7 @@ def render(findings: Sequence[Finding], records: dict[int, Record], source: str 
         out.append(
             f"<tr><td>{_e(r.model)}</td><td class=n>{r.requests:,}</td><td class=n>{r.prompt_tokens:,}</td>"
             f"<td class=n>{r.read_share:.1%}</td><td class=n>{_e(money(r.cost))}</td>"
-            f"<td class=n>{_e(money(r.lost))}</td></tr>"
+            f"<td class=n>{_e(lost_text(r.lost, r.lost_tokens))}</td></tr>"
         )
     out.append("</table>")
     out.append(

@@ -46,6 +46,22 @@ Run `cachetap explain 5` to see the change.
 counts are small. The [`demo` job in CI](https://github.com/lu666by/cachetap/blob/main/.github/workflows/ci.yml) runs a real model behind
 cachetap on every push.</sub>
 
+## On a real model
+
+The `demo` job in CI serves SmolLM2-135M with [nanoserve](https://github.com/lu666by/nanoserve) on
+a CPU runner, puts cachetap in front of it, and runs
+[`examples/agent_loop.py`](https://github.com/lu666by/cachetap/blob/main/examples/agent_loop.py)
+twice: with the current time in the system prompt, then with the time in the newest message. Six
+turns each, from the first commit's run:
+
+| Where the time goes | Prompt tokens read from the cache | Time to first token, turns 2–6 |
+|---|---:|---:|
+| System prompt | 1.6% | 3.35–3.96 s |
+| Newest message | 82.5% | 0.22–0.24 s |
+
+cachetap gave all five misses of the first run the same cause: a timestamp changed in
+`messages[0].content`.
+
 ## Why
 
 A cache read costs a tenth of the input price on most Claude models (less on some) and half or
