@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  lint:
+    name: lint & types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy src examples/agent_loop.py
+
+  test:
+    name: test (${{ matrix.os }}, ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e ".[dev]"
+      - run: pytest -q
+
+  demo:
+    name: demo (a real model on nanoserve, behind cachetap)
+    runs-on: ubuntu-latest
+    env:
+      HF_HUB_DISABLE_PROGRESS_BARS: "1"
+      MODEL: smollm2
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install "nanoserve @ git+https://github.com/lu666by/nanoserve" -e .
+      - name: Start nanoserve
+        shell: bash
+        run: |
+          nanoserve serve HuggingFaceTB/SmolLM2-135M-Instruct --served-model-name smollm2 \
+            --port 8000 > nanoserve.log 2>&1 &
+          for _ in $(seq 120); do
+            curl -sf http://127.0.0.1:8000/v1/models > /dev/null && exit 0
+            sleep 2
+          done
+          cat nanoserve.log
+          exit 1
+      - name: The agent with the time in the system prompt, then in the newest message
+        shell: bash
+        run: |
+          for mode in bad good; do
+            cachetap run --db "$mode.db" --no-color --openai-upstream http://127.0.0.1:8000/v1 -- \
+              python examples/agent_loop.py --mode "$mode" --turns 6 2>&1 | tee "$mode.txt"
+          done
+      - name: cachetap finds the timestamp, and the fixed loop reads the cache
+        shell: bash
+        run: |
+          cachetap report --db bad.db --json > bad.json
+          cachetap report --db good.db --json > good.json
+          python - <<'PY'
+          import json
+          bad, good = json.load(open("bad.json")), json.load(open("good.json"))
+          causes = [g["label"] for g in bad["causes"]]
+          print("bad: ", f"{bad['read_share']:.1%} read from the cache;", causes)
+          print("good:", f"{good['read_share']:.1%} read from the cache")
+          assert any("timestamp" in c for c in causes), causes
+          assert [r["status"] for r in bad["requests"]][1:].count("miss") >= 4, bad["requests"]
+          assert good["read_share"] > 0.5 and bad["read_share"] < 0.2
+          PY
+          cachetap report --db good.db --fail-under 50 --no-color > /dev/null
+          {
+            echo "### The time in the system prompt"
+            echo '```text'; cat bad.txt; echo '```'
+            echo "### The time in the newest message"
+            echo '```text'; cat good.txt; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: demo
+          path: |
+            *.txt
+            *.json
+            nanoserve.log

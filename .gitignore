@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv*/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+# recordings and reports quote your prompts
+*.db
+*.db-shm
+*.db-wal
+cachetap*.html
