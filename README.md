@@ -1,6 +1,7 @@
 # cachetap
 
 [![CI](https://github.com/lu666by/cachetap/actions/workflows/ci.yml/badge.svg)](https://github.com/lu666by/cachetap/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/cachetap)](https://pypi.org/project/cachetap/)
 ![Python](https://img.shields.io/badge/python-3.10%E2%80%933.13-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
@@ -79,8 +80,8 @@ to anything, or log payloads yourself.
 Python 3.10 or later. The only dependency is aiohttp.
 
 ```bash
-pipx install git+https://github.com/lu666by/cachetap
-# or: pip install git+https://github.com/lu666by/cachetap
+pipx install cachetap
+# or: pip install cachetap
 ```
 
 ## Use

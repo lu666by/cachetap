@@ -1,6 +1,7 @@
 # cachetap
 
 [![CI](https://github.com/lu666by/cachetap/actions/workflows/ci.yml/badge.svg)](https://github.com/lu666by/cachetap/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/cachetap)](https://pypi.org/project/cachetap/)
 ![Python](https://img.shields.io/badge/python-3.10%E2%80%933.13-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
@@ -71,8 +72,8 @@ cachetap 直接从流量里逐条回答这个问题。不用改代码，不用�
 需要 Python 3.10 或更高版本，唯一的依赖是 aiohttp。
 
 ```bash
-pipx install git+https://github.com/lu666by/cachetap
-# 或者：pip install git+https://github.com/lu666by/cachetap
+pipx install cachetap
+# 或者：pip install cachetap
 ```
 
 ## 使用
