@@ -23,6 +23,8 @@ uvx cachetap demo               # 先看效果：不要密钥，五秒钟
 uvx cachetap run -- claude      # 或者：codex、python agent.py、npm test ……
 ```
 
+不想装，也可以[**在浏览器里直接看一份示例报告**](https://lu666by.github.io/cachetap/)（英文）。
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/lu666by/cachetap/main/docs/assets/run-dark.png">

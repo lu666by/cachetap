@@ -30,6 +30,8 @@ uvx cachetap demo               # see it work: needs no key, takes five seconds
 uvx cachetap run -- claude      # or: codex, python agent.py, npm test ...
 ```
 
+You can also [**read a sample report in your browser**](https://lu666by.github.io/cachetap/), with nothing to install.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/lu666by/cachetap/main/docs/assets/run-dark.png">
