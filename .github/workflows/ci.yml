@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      nanoserve:
+        description: the branch or tag of nanoserve to use in the demo
+        default: main
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -48,13 +52,14 @@ jobs:
     env:
       HF_HUB_DISABLE_PROGRESS_BARS: "1"
       MODEL: smollm2
+      NANOSERVE: ${{ inputs.nanoserve || 'main' }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install "nanoserve @ git+https://github.com/lu666by/nanoserve" -e .
+      - run: pip install "nanoserve @ git+https://github.com/lu666by/nanoserve@$NANOSERVE" -e .
       - name: Start nanoserve twice, one with an empty cache for later
         shell: bash
         run: |
