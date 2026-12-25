@@ -441,3 +441,140 @@ def test_upstreams_that_refuse_stream_options_are_left_alone(tmp_path: Path) -> 
             assert "include_usage" in h.findings[2].message
 
     run(go())
+
+
+def test_failed_request_rolls_back_touch_reads_and_ancestor() -> None:
+    from cachetap.store import Record
+
+    body = claude_turns(1)[0]
+    req_bytes = json.dumps(body).encode()
+    ok_resp = json.dumps(
+        {
+            "id": "msg_1",
+            "model": "claude-sonnet-4-6",
+            "usage": {
+                "input_tokens": 10,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 2000,
+                "output_tokens": 5,
+            },
+        }
+    ).encode()
+    err_resp = json.dumps({"error": {"type": "api_error", "message": "boom"}}).encode()
+    records = [
+        Record(
+            id=1,
+            started=100.0,
+            first_byte=101.0,
+            finished=102.0,
+            method="POST",
+            path="/v1/messages",
+            upstream="https://api.anthropic.com",
+            api="anthropic",
+            key="k1",
+            model="claude-sonnet-4-6",
+            status=200,
+            content_type="application/json",
+            request=req_bytes,
+            response=ok_resp,
+        ),
+        Record(
+            id=2,
+            started=350.0,
+            first_byte=351.0,
+            finished=352.0,
+            method="POST",
+            path="/v1/messages",
+            upstream="https://api.anthropic.com",
+            api="anthropic",
+            key="k1",
+            model="claude-sonnet-4-6",
+            status=500,
+            content_type="application/json",
+            request=req_bytes,
+            response=err_resp,
+        ),
+        Record(
+            id=3,
+            started=410.0,
+            first_byte=411.0,
+            finished=412.0,
+            method="POST",
+            path="/v1/messages",
+            upstream="https://api.anthropic.com",
+            api="anthropic",
+            key="k1",
+            model="claude-sonnet-4-6",
+            status=200,
+            content_type="application/json",
+            request=req_bytes,
+            response=ok_resp,
+        ),
+    ]
+    findings = {f.rid: f for f in Analyzer(rules="anthropic").replay(records)}
+    assert findings[2].status == "error"
+    assert (findings[3].status, findings[3].cause) == ("miss", "expired")
+    assert findings[3].ancestor == 1
+    assert findings[1].unread is True
+
+
+def test_evicted_entry_still_marks_writer_as_unread() -> None:
+    from cachetap.store import Record
+
+    body = claude_turns(1)[0]
+    req_bytes = json.dumps(body).encode()
+    resp = json.dumps(
+        {
+            "id": "msg_1",
+            "model": "claude-sonnet-4-6",
+            "usage": {
+                "input_tokens": 10,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 2000,
+                "output_tokens": 5,
+            },
+        }
+    ).encode()
+    records = [
+        Record(
+            id=1,
+            started=100.0,
+            first_byte=101.0,
+            finished=102.0,
+            method="POST",
+            path="/v1/messages",
+            upstream="https://api.anthropic.com",
+            api="anthropic",
+            key="k1",
+            model="claude-sonnet-4-6",
+            status=200,
+            content_type="application/json",
+            request=req_bytes,
+            response=resp,
+        ),
+        Record(
+            id=2,
+            started=150.0,
+            first_byte=151.0,
+            finished=152.0,
+            method="POST",
+            path="/v1/messages",
+            upstream="https://api.anthropic.com",
+            api="anthropic",
+            key="k1",
+            model="claude-sonnet-4-6",
+            status=200,
+            content_type="application/json",
+            request=req_bytes,
+            response=resp,
+        ),
+    ]
+    analyzer = Analyzer(rules="anthropic")
+    for r in records:
+        analyzer.begin(r)
+        analyzer.first_byte(r)
+        analyzer.finish(r)
+    analyzer.last_time = 500.0
+    findings = {f.rid: f for f in analyzer.close()}
+    assert findings[2].cause == "provider"
+    assert findings[1].unread is True

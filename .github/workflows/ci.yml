@@ -24,7 +24,7 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check .
       - run: ruff format --check .
-      - run: mypy src examples/agent_loop.py
+      - run: mypy src examples benchmarks/live_server.py
 
   test:
     name: test (${{ matrix.os }}, ${{ matrix.python }})
@@ -55,17 +55,18 @@ jobs:
           python-version: "3.12"
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: pip install "nanoserve @ git+https://github.com/lu666by/nanoserve" -e .
-      - name: Start nanoserve
+      - name: Start nanoserve twice, one with an empty cache for later
         shell: bash
         run: |
-          nanoserve serve HuggingFaceTB/SmolLM2-135M-Instruct --served-model-name smollm2 \
-            --port 8000 > nanoserve.log 2>&1 &
-          for _ in $(seq 120); do
-            curl -sf http://127.0.0.1:8000/v1/models > /dev/null && exit 0
-            sleep 2
+          for port in 8000 8001; do
+            nanoserve serve HuggingFaceTB/SmolLM2-135M-Instruct --served-model-name smollm2 \
+              --port $port > "nanoserve-$port.log" 2>&1 &
+            for _ in $(seq 120); do
+              curl -sf "http://127.0.0.1:$port/v1/models" > /dev/null && break
+              sleep 2
+            done
+            curl -sf "http://127.0.0.1:$port/v1/models" > /dev/null || { cat "nanoserve-$port.log"; exit 1; }
           done
-          cat nanoserve.log
-          exit 1
       - name: The agent with the time in the system prompt, then in the newest message
         shell: bash
         run: |
@@ -78,23 +79,36 @@ jobs:
         run: |
           cachetap report --db bad.db --json > bad.json
           cachetap report --db good.db --json > good.json
+          cachetap plan --db bad.db --json > plan.json
+          cachetap plan --db bad.db --no-color | tee plan.txt
           python - <<'PY'
           import json
-          bad, good = json.load(open("bad.json")), json.load(open("good.json"))
+          bad, good, plan = (json.load(open(f"{name}.json")) for name in ("bad", "good", "plan"))
           causes = [g["label"] for g in bad["causes"]]
           print("bad: ", f"{bad['read_share']:.1%} read from the cache;", causes)
           print("good:", f"{good['read_share']:.1%} read from the cache")
           assert any("timestamp" in c for c in causes), causes
           assert [r["status"] for r in bad["requests"]][1:].count("miss") >= 4, bad["requests"]
           assert good["read_share"] > 0.5 and bad["read_share"] < 0.2
+          [model] = plan["models"]
+          print("plan:", [s["title"] for s in model["steps"]], f"-{model['saved'] / model['forecast']:.0%}")
+          assert abs(model["error"]) < 0.1 and model["saved"] > 0.6 * model["forecast"], model
           PY
           cachetap report --db good.db --fail-under 50 --no-color > /dev/null
           {
             echo "### The time in the system prompt"
             echo '```text'; cat bad.txt; echo '```'
+            echo "### What cachetap plan says to it"
+            echo '```text'; cat plan.txt; echo '```'
             echo "### The time in the newest message"
             echo '```text'; cat good.txt; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: The second server gets the requests as the plan edited them, and reads what the plan says
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "### The plan, sent to a real server" >> "$GITHUB_STEP_SUMMARY"
+          python benchmarks/live_server.py bad.db http://127.0.0.1:8001/v1 | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -102,4 +116,4 @@ jobs:
           path: |
             *.txt
             *.json
-            nanoserve.log
+            nanoserve-*.log

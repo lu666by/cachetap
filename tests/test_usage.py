@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+from typing import Any
+
+import pytest
 
 from cachetap.usage import StreamTap, anthropic_usage, openai_usage, parse_response, sse_events
 
@@ -113,6 +116,70 @@ def test_openai_usage_variants() -> None:
     )  # never more than the prompt
 
 
+def test_openai_cache_writes_by_lifetime() -> None:
+    details = {"cached_tokens": 4000, "cache_write_tokens": 7000}
+    split = {"cache_write_tokens_details": {"ttl_30m_tokens": 3000, "ttl_12h_tokens": 4000}}
+    u = openai_usage({"input_tokens": 12_000, "input_tokens_details": {**details, **split}})
+    assert (u.input, u.cache_read, u.written) == (1000, 4000, {"30m": 3000, "12h": 4000})
+    # Chat Completions reports the sum only.
+    u = openai_usage({"prompt_tokens": 12_000, "prompt_tokens_details": details})
+    assert (u.input, u.written, u.prompt) == (1000, {"30m": 7000}, 12_000)
+
+
+@pytest.mark.parametrize(
+    ("api", "usage", "silent"),
+    [
+        ("openai-chat", {"prompt_tokens": 9, "prompt_tokens_details": {"cached_tokens": 0}}, False),
+        ("openai-chat", {"prompt_tokens": 9, "prompt_tokens_details": None}, True),
+        ("openai-chat", {"prompt_tokens": 9, "prompt_tokens_details": {"cached_tokens": None}}, True),
+        ("openai-chat", {"prompt_tokens": 9}, True),
+        ("openai-chat", {"prompt_tokens": 9, "prompt_cache_hit_tokens": 0}, False),
+        ("openai-responses", {"input_tokens": 9, "input_tokens_details": {"cached_tokens": 0}}, False),
+        ("anthropic", {"input_tokens": 9, "cache_read_input_tokens": 0}, False),
+        ("anthropic", {"input_tokens": 9, "output_tokens": 1}, True),
+    ],
+)
+def test_whether_the_server_says_what_it_read(api: str, usage: dict[str, Any], silent: bool) -> None:
+    assert parse_response(api, json.dumps({"usage": usage}).encode()).silent is silent
+
+
+def test_how_a_request_was_served() -> None:
+    def mode(api: str, body: dict[str, Any]) -> tuple[str, bool]:
+        r = parse_response(api, json.dumps({"usage": {"input_tokens": 1}, **body}).encode())
+        return r.mode, r.us_only
+
+    assert mode("openai-responses", {"service_tier": "default"}) == ("standard", False)
+    assert mode("openai-responses", {"service_tier": "flex"}) == ("flex", False)
+    assert mode("openai-responses", {"service_tier": "priority"}) == ("fast", False)
+    assert mode("anthropic", {"usage": {"input_tokens": 1, "speed": "fast"}}) == ("fast", False)
+    assert mode("anthropic", {"usage": {"input_tokens": 1, "inference_geo": "us"}}) == ("standard", True)
+
+
+@pytest.mark.parametrize(
+    ("category", "output", "billed"), [("cyber", 0, False), ("cyber", 12, True), ("bio", 0, True)]
+)
+def test_which_refusals_are_billed(category: str, output: int, billed: bool) -> None:
+    body = {
+        "model": "claude-opus-5-5",
+        "stop_reason": "refusal",
+        "stop_details": {"type": "refusal", "category": category},
+        "usage": {"input_tokens": 900, "output_tokens": output},
+    }
+    r = parse_response("anthropic", json.dumps(body).encode())
+    assert [call.billed for call in r.calls] == [billed]
+
+
+def test_the_calls_a_request_took() -> None:
+    """The advisor, a model of its own, is not in the totals, and it did not run the prompt."""
+    advice = {"type": "advisor_message", "model": "claude-fable-5-2", "input_tokens": 50, "output_tokens": 9}
+    runs = [{"type": "message", "input_tokens": 1, "cache_read_input_tokens": n} for n in (100, 200)]
+    usage = {"input_tokens": 2, "cache_read_input_tokens": 300, "iterations": [advice, *runs]}
+    r = parse_response("anthropic", json.dumps({"model": "claude-opus-5-6", "usage": usage}).encode())
+    assert r.usage and r.usage.cache_read == 300
+    assert r.first and r.first.cache_read == 100
+    assert [call.model for call in r.calls] == ["claude-fable-5-2", None, None]
+
+
 def test_openai_streams() -> None:
     chunk = {
         "id": "c",
@@ -178,3 +245,14 @@ def test_the_tap_removes_only_the_usage_chunk_it_asked_for() -> None:
     assert parse_response("openai-chat", bytes(tap.raw)).usage is not None
     plain = StreamTap("openai-chat", streaming=False)
     assert plain.feed(b'{"x": 1}', 0.0) == b'{"x": 1}' and plain.first_token is None
+
+
+def test_the_tap_preserves_crlf_delimiters_when_stripping_usage() -> None:
+    chunk = json.dumps({"choices": [{"delta": {"content": "hi"}}], "usage": None}).encode()
+    usage = json.dumps({"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 1}}).encode()
+    body = b"data: " + chunk + b"\r\n\r\n" + b"data: " + usage + b"\r\n\r\n" + b"data: [DONE]\r\n\r\n"
+    expected = b"data: " + chunk + b"\r\n\r\n" + b"data: [DONE]\r\n\r\n"
+    tap = StreamTap("openai-chat", strip_usage=True)
+    out = b"".join(tap.feed(body[i : i + 5], float(i)) for i in range(0, len(body), 5)) + tap.flush()
+    assert out == expected
+    assert bytes(tap.raw) == body

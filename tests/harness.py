@@ -1,4 +1,4 @@
-"""Runs cachetap's proxy in front of the fake API, and builds realistic agent prompts."""
+"""Runs cachetap in front of the fake API, and builds realistic agent prompts."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from aiohttp import web
 from fake_upstream import Clock, Fake
 
 from cachetap.analyze import Analyzer, Finding
+from cachetap.pricing import gpt_version
 from cachetap.proxy import Proxy
 from cachetap.store import Record, Store
 
@@ -54,7 +55,7 @@ class Harness:
         self.store = Store(self.db)
         self.proxy = Proxy(
             self.store,
-            Analyzer(rules=self.rules),
+            Analyzer(rules=self.rules, load=self.store.body),
             anthropic=self.upstream,
             openai=self.upstream + "/v1",
             on_finding=self._found,
@@ -90,6 +91,67 @@ class Harness:
         return self.findings[max(self.findings)]
 
 
+class Ledger:
+    """Requests that the fake API bills and cachetap analyzes, without a network or a real clock."""
+
+    def __init__(
+        self,
+        api: str = "anthropic",
+        upstream: str | None = None,
+        rules: str | None = None,
+        **fake: Any,
+    ) -> None:
+        self.fake = Fake(Clock(), **fake)
+        self.api, self.rules = api, rules
+        self.upstream = upstream or {"anthropic": "https://api.anthropic.com"}.get(
+            api, "https://api.openai.com/v1"
+        )
+        self.analyzer = Analyzer(rules=rules)
+        self.findings: list[Finding] = []
+        self.records: list[Record] = []
+        self.now = 1_800_000_000.0
+
+    def __enter__(self) -> Ledger:
+        return self
+
+    def __exit__(self, kind: object, *exc: object) -> None:
+        if kind is None:  # whatever the test was about, the report has to say what the live lines said
+            again = Analyzer(rules=self.rules).replay(self.records)
+            assert [f.as_dict() for f in again] == [
+                f.as_dict() for f in sorted(self.analyzer.close(), key=lambda f: f.rid)
+            ]
+
+    def send(self, body: dict[str, Any], after: float = 10.0, **response: Any) -> Finding:
+        """One request, ``after`` seconds later than the last. ``response`` goes into the answer."""
+        return self.finish(self.start(body, after), **response)
+
+    def start(self, body: dict[str, Any], after: float = 10.0, key: str = "k1") -> tuple[Record, Any]:
+        self.now += after
+        rec = Record(len(self.records) + 1, self.now, upstream=self.upstream, api=self.api, key=key)
+        rec.model, rec.status, rec.content_type = str(body.get("model")), 200, "application/json"
+        rec.request = json.dumps(body).encode()
+        self.records.append(rec)
+        self.analyzer.begin(rec)
+        if self.api == "anthropic":
+            return rec, self.fake.claude_usage(body, self.now)
+        if gpt_version(rec.model) >= (5, 6):
+            return rec, self.fake.gpt56_usage(body, self.now)
+        return rec, (self.fake.openai_usage(body, self.now), [])
+
+    def finish(self, started: tuple[Record, Any], after: float = 1.0, **response: Any) -> Finding:
+        rec, (usage, written) = started
+        self.now += after
+        rec.first_byte = self.now
+        self.fake._ready(written, self.now)
+        self.analyzer.first_byte(rec)
+        self.now += after
+        rec.finished = self.now
+        rec.response = json.dumps({"model": rec.model, "usage": usage, **response}).encode()
+        finding = self.analyzer.finish(rec)
+        self.findings.append(finding)
+        return finding
+
+
 def claude_turns(
     n: int,
     system: str = SYSTEM,
@@ -116,6 +178,55 @@ def claude_turns(
             body["cache_control"] = {"type": "ephemeral"}
         bodies.append(body)
         messages.append({"role": "assistant", "content": f"Module {turn} parses the configuration. " * 3})
+    return bodies
+
+
+def ask(
+    question: Any,
+    system: str = SYSTEM,
+    model: str = "claude-sonnet-4-6",
+    mark_system: Any = None,
+) -> dict[str, Any]:
+    """The first request of a conversation, with automatic caching."""
+    block: dict[str, Any] = {"type": "text", "text": system}
+    if mark_system:
+        block["cache_control"] = mark_system
+    return {
+        "model": model,
+        "max_tokens": 256,
+        "tools": copy.deepcopy(TOOLS),
+        "system": [block],
+        "messages": [{"role": "user", "content": question}],
+        "cache_control": {"type": "ephemeral"},
+    }
+
+
+def tool_loop(
+    turns: int, steps: int = 2, model: str = "claude-sonnet-4-6", thinking: bool = True
+) -> list[dict[str, Any]]:
+    """What an agent sends that calls ``steps`` tools for each of ``turns`` tasks."""
+    bodies: list[dict[str, Any]] = []
+    messages: list[dict[str, Any]] = []
+
+    def request() -> None:
+        bodies.append({**ask("", model=model), "messages": copy.deepcopy(messages)})
+
+    for turn in range(turns):
+        messages.append({"role": "user", "content": f"Task {turn}: " + "look into it. " * 40})
+        for step in range(steps):
+            request()
+            name = f"toolu_{turn}{step}"
+            blocks: list[dict[str, Any]] = [
+                {"type": "tool_use", "id": name, "name": "search", "input": {"path": str(step)}}
+            ]
+            if thinking:
+                thought = f"Thought {turn}.{step}. " * 60
+                blocks.insert(0, {"type": "thinking", "thinking": thought, "signature": "c2ln"})
+            result = {"type": "tool_result", "tool_use_id": name, "content": f"Result {turn}.{step}. " * 60}
+            messages.append({"role": "assistant", "content": blocks})
+            messages.append({"role": "user", "content": [result]})
+        request()
+        messages.append({"role": "assistant", "content": [{"type": "text", "text": f"Done with {turn}."}]})
     return bodies
 
 

@@ -7,7 +7,7 @@ import random
 
 import pytest
 
-from cachetap.diff import classify_text, compare, first_difference, snippet
+from cachetap.diff import alike, classify_text, compare, first_difference, snippet
 from cachetap.prompt import common_prefix, parse_prompt
 
 
@@ -29,6 +29,11 @@ from cachetap.prompt import common_prefix, parse_prompt
         ("You have 12 credits left.", "You have 11 credits left.", "number"),
         ("Hello  world\n", "Hello world\n\n", "whitespace"),
         ("Be concise.", "Be thorough.", "edited"),
+        # What changes first counts, also when more changes after it.
+        ("It is 10:05. You have 5 files open.", "It is 10:06. You have 6 files open.", "timestamp"),
+        ("request req_01HZX8KQ2M at 10:05", "request req_01HZY3MV7P at 10:06", "id"),
+        # Not a number that changed, but another text that has one in the same place.
+        ("Module 3 parses the arguments.", "Module 4 writes the report, slowly.", "edited"),
     ],
 )
 def test_classify_text(old: str, new: str, kind: str) -> None:
@@ -96,6 +101,12 @@ def test_tool_list_changes() -> None:
     edited = copy.deepcopy(tools)
     edited[1]["description"] = "tool write, now with caveats"
     assert change(old, body(tools=edited)).kind == "tool_changed"
+    stamped = copy.deepcopy(tools)
+    stamped[1]["description"] += ", as of 2026-12-07 12:26"
+    again = copy.deepcopy(tools)
+    again[1]["description"] += ", as of 2026-12-07 12:31"
+    clock = change(body(tools=stamped), body(tools=again))
+    assert (clock.kind, clock.detail) == ("tool_changed", "a timestamp changed in the definition of `write`")
 
 
 def test_same_json_in_another_order() -> None:
@@ -117,6 +128,10 @@ def test_parameters_between_the_tiers() -> None:
     assert change(old, body(output_config={"effort": "low"})).kind == "thinking"
     assert change(old, body(speed="fast")).kind == "speed"
     assert change(old, body(model="claude-opus-5-5")).kind == "model"
+    both = change(old, body(thinking={"type": "adaptive"}, output_config={"effort": "low"}))
+    assert "`thinking` changed from the default to" in both.detail
+    assert '`effort` changed from the default to "low"' in both.detail
+    assert "from unset to" in change(old, body(tool_choice={"type": "any"})).detail
 
 
 def test_system_and_history_edits() -> None:
@@ -132,3 +147,25 @@ def test_system_and_history_edits() -> None:
     )
     assert inserted.kind == "structure"
     assert inserted.fix
+
+
+def test_blocks_that_are_gone() -> None:
+    def history(*texts: str) -> dict[str, object]:
+        roles = ("user", "assistant")
+        return body(messages=[{"role": roles[i % 2], "content": t} for i, t in enumerate(texts)])
+
+    dropped = change(history("a", "b", "c", "d", "e"), history("c", "d", "e", "f", "g"))
+    assert (dropped.kind, dropped.detail) == (
+        "truncated",
+        "the oldest 2 messages were dropped from the history",
+    )
+    removed = change(history("a", "b", "c", "d", "e"), history("a", "d", "e"))
+    assert removed.kind == "removed" and "`messages[1].content` and 1 more" in removed.detail
+
+
+def test_whether_a_text_is_a_version_of_another() -> None:
+    rules = "Read the whole diff. Point at the line. Bugs first, then style. Ask before adding a dependency."
+    assert alike(rules, rules.replace("Bugs first", "Style last"))
+    assert alike(rules, "Today is Monday. " + rules)
+    assert alike(rules, "Bugs first, then style. Read the whole diff. Point at the line.")
+    assert not alike(rules, "Translate the text below into French, and keep the names as they are.")

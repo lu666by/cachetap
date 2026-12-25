@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import os
 import sqlite3
 import threading
 import zlib
@@ -32,6 +34,8 @@ CREATE TABLE IF NOT EXISTS requests (
     response BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS requests_started ON requests(started);
+-- The last number handed out. Requests are numbered when they start and stored when they end.
+CREATE TABLE IF NOT EXISTS ids (id INTEGER PRIMARY KEY);
 """
 
 
@@ -66,74 +70,69 @@ class Record:
 
 
 COLUMNS = [f.name for f in fields(Record)]
+BODIES = ("request", "response")
 
 
 def key_id(credential: str | None) -> str:
-    return hashlib.sha256(credential.encode()).hexdigest()[:8] if credential else ""
+    return hashlib.sha256(credential.encode("utf-8", "surrogatepass")).hexdigest()[:8] if credential else ""
 
 
 class Store:
-    def __init__(self, path: str | Path) -> None:
+    """A recording. Several proxies can write to one file; ``write=False`` leaves the file as it is."""
+
+    def __init__(self, path: str | Path, write: bool = True) -> None:
         self.path = str(path)
+        if write:  # a new file is for its owner only: it is going to hold prompts
+            with contextlib.suppress(OSError):  # SQLite says it better
+                os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))
         self._db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self._lock = threading.Lock()
-        with self._lock:
+        if write:
             self._db.execute("PRAGMA journal_mode=WAL")
             self._db.execute("PRAGMA synchronous=NORMAL")
             self._db.executescript(SCHEMA)
-        self._next = self.max_id() + 1
-
-    def max_id(self) -> int:
-        row = self._db.execute("SELECT COALESCE(MAX(id), 0) FROM requests").fetchone()
-        return int(row[0])
 
     def next_id(self) -> int:
+        """A number for a request that starts now. No other proxy on this recording gets the same one."""
         with self._lock:
-            rid, self._next = self._next, self._next + 1
-            return rid
+            rid = self._db.execute(
+                "INSERT INTO ids SELECT 1 + MAX((SELECT COALESCE(MAX(id), 0) FROM requests),"
+                " (SELECT COALESCE(MAX(id), 0) FROM ids))"
+            ).lastrowid
+            self._db.execute("DELETE FROM ids WHERE id < ?", (rid,))
+        return int(rid or 0)
 
     def save(self, rec: Record) -> None:
         values = []
         for name in COLUMNS:
             value = getattr(rec, name)
-            if name in ("request", "response"):
+            if name in BODIES:
                 value = zlib.compress(bytes(value), 6)
             elif isinstance(value, bool):
                 value = int(value)
             values.append(value)
         marks = ",".join("?" for _ in COLUMNS)
         with self._lock:
-            self._db.execute(
-                f"INSERT OR REPLACE INTO requests ({','.join(COLUMNS)}) VALUES ({marks})", values
-            )
+            self._db.execute(f"INSERT INTO requests ({','.join(COLUMNS)}) VALUES ({marks})", values)
 
-    def records(
-        self, since: float | None = None, first: int | None = None, only: int | None = None
-    ) -> Iterator[Record]:
-        query, args = f"SELECT {','.join(COLUMNS)} FROM requests", []
-        where = []
-        if since is not None:
-            where.append("started >= ?")
-            args.append(since)
-        if first is not None:
-            where.append("id >= ?")
-            args.append(first)
-        if only is not None:
-            where.append("id = ?")
-            args.append(only)
-        if where:
-            query += " WHERE " + " AND ".join(where)
-        query += " ORDER BY id"
-        for row in self._db.execute(query, args).fetchall():
-            data = dict(zip(COLUMNS, row, strict=True))
-            data["request"] = zlib.decompress(data["request"])
-            data["response"] = zlib.decompress(data["response"])
+    def records(self, since: float | None = None, bodies: bool = True) -> Iterator[Record]:
+        """The recorded requests by number. Without ``bodies`` they come light; ``body`` reads one."""
+        columns = [c for c in COLUMNS if bodies or c not in BODIES]
+        query = f"SELECT {','.join(columns)} FROM requests WHERE started >= ? ORDER BY id"
+        for row in self._db.execute(query, (-1e308 if since is None else since,)):
+            data = dict(zip(columns, row, strict=True))
+            for name in BODIES if bodies else ():
+                data[name] = zlib.decompress(data[name])
             data["stream"] = bool(data["stream"])
             data["injected"] = bool(data["injected"])
             yield Record(**data)
 
-    def get(self, rid: int) -> Record | None:
-        return next(self.records(only=rid), None)
+    def body(self, rid: int, name: str) -> bytes:
+        """One recorded body: ``name`` is "request" or "response"."""
+        assert name in BODIES
+        with self._lock:
+            row = self._db.execute(f"SELECT {name} FROM requests WHERE id = ?", (rid,)).fetchone()
+        return zlib.decompress(row[0]) if row else b""
 
     def close(self) -> None:
         with self._lock:

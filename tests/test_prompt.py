@@ -97,6 +97,19 @@ def test_automatic_caching_marks_the_last_block() -> None:
     assert p2 is not None and p2.segments[max(p2.breakpoints)].path == "messages[0].content"
 
 
+def test_automatic_caching_respects_four_breakpoint_limit() -> None:
+    body = claude(cache_control={"type": "ephemeral"})
+    body["messages"][0] = {  # type: ignore[index]
+        "role": "user",
+        "content": [{"type": "text", "text": "hello", "cache_control": {"type": "ephemeral"}}],
+    }
+    body["messages"][1]["content"][1]["cache_control"] = {"type": "ephemeral"}  # type: ignore[index]
+    p = parse_prompt("anthropic", body)
+    assert p is not None
+    assert len(p.breakpoints) == 4
+    assert (len(p) - 1) not in p.breakpoints
+
+
 def test_moving_the_marker_does_not_change_the_prefix() -> None:
     a = parse_prompt("anthropic", claude())
     moved = claude()
@@ -233,3 +246,133 @@ def test_openai_chat_and_responses_prompts() -> None:
     assert responses is not None and responses.hidden_prefix
     assert [s.path for s in responses.segments] == ["model", "instructions", "input"]
     assert parse_prompt("anthropic", ["not", "a", "body"]) is None
+
+
+def paths(prompt: object) -> list[str]:
+    return [s.path for s in prompt.segments]  # type: ignore[attr-defined]
+
+
+def test_what_claude_leaves_out_of_the_prompt() -> None:
+    summary = {"type": "compaction", "content": "so far"}
+    body = claude(
+        tools=[{"name": "a", "input_schema": {}}, {"name": "b", "input_schema": {}, "defer_loading": True}]
+    )
+    body["messages"][1]["content"].append({"type": "compaction", "content": None})  # type: ignore[index]
+    p = parse_prompt("anthropic", body)
+    assert p is not None
+    assert "tools[1]" not in paths(p)  # it comes into the history once the model has found it
+    assert "messages[0].content" in paths(p)  # a compaction without a summary changes nothing
+    body["messages"][1]["content"].insert(1, summary)  # type: ignore[index]
+    p = parse_prompt("anthropic", body)
+    assert p is not None
+    assert next(s for s in paths(p) if s.startswith("messages")) == "messages[1].content[1]"
+
+
+def test_which_thinking_is_kept() -> None:
+    body = claude()
+    body["messages"] = [*body["messages"], {"role": "assistant", "content": "ok"}]  # type: ignore[misc]
+    body["messages"] += [{"role": "user", "content": "and now?"}]  # type: ignore[operator]
+
+    def kept(**extra: object) -> bool:
+        p = parse_prompt("anthropic", {**body, **extra})
+        assert p is not None
+        return "messages[1].content[0]" in paths(p)
+
+    def clearing(keep: object) -> dict[str, object]:
+        return {"edits": [{"type": "clear_thinking_20251015", "keep": keep}]}
+
+    assert kept()
+    assert not kept(model="claude-haiku-4-5")  # that of the current turn only
+    assert kept(model="claude-haiku-4-5", context_management=clearing("all"))
+    assert not kept(context_management=clearing({"type": "thinking_turns", "value": 1}))
+    assert kept(context_management=clearing({"type": "thinking_turns", "value": 3}))
+
+
+def test_settings_at_their_default_are_not_a_change() -> None:
+    def settings(model: str, **extra: object) -> str:
+        p = parse_prompt("anthropic", claude(model=model, **extra))
+        assert p is not None
+        return next(s.data for s in p.segments if s.path == "thinking")
+
+    old, new = "claude-sonnet-4-6", "claude-opus-5-6"
+    assert settings(old) == settings(old, thinking={"type": "disabled"}, output_config={"effort": "high"})
+    assert settings(new) == settings(new, thinking={"type": "adaptive", "display": "summarized"})
+    assert settings(new) == settings(new, output_config={"effort": "medium"})
+    assert settings(new) != settings(new, output_config={"effort": "high"})
+    assert settings(old) != settings(old, thinking={"type": "adaptive"})
+
+
+def test_an_image_type_in_a_tool_call_is_no_image() -> None:
+    body = claude()
+    body["messages"][1]["content"][1]["input"] = {"blocks": [{"type": "image"}]}  # type: ignore[index]
+    p = parse_prompt("anthropic", body)
+    assert p is not None and p.segments[5].data == "false"
+
+
+def test_prompts_the_api_keeps() -> None:
+    for api, extra in (
+        ("anthropic", {"thread": {"type": "continue", "id": "t"}}),
+        ("openai-responses", {"previous_response_id": "resp_1"}),
+        ("openai-responses", {"conversation": "conv_1"}),
+    ):
+        p = parse_prompt(api, {"model": "m", "messages": [], "input": "hi", **extra})
+        assert p is not None and p.hidden_prefix == next(iter(extra))
+
+
+def responses(*items: object, **extra: object):  # type: ignore[no-untyped-def]
+    p = parse_prompt("openai-responses", {"model": "gpt-6.1-sol", "input": list(items), **extra})
+    assert p is not None and p.boundaries is not None
+    named = {p.segments[i].path: ttl for i, ttl in p.breakpoints.items()}
+    return named, {p.segments[i].path for i in p.boundaries}
+
+
+def test_where_gpt_5_6_reads_and_writes() -> None:
+    def say(role: str, *texts: str, mark: object = None) -> dict[str, object]:
+        content: list[dict[str, object]] = [{"type": "input_text", "text": t} for t in texts]
+        if mark:
+            content[-1]["prompt_cache_breakpoint"] = mark
+        return {"type": "message", "role": role, "content": content}
+
+    here, all_day = {"mode": "explicit"}, {"mode": "explicit", "ttl": "12h"}
+    call = {"type": "function_call", "call_id": "c", "name": "f", "arguments": "{}"}
+    result = {"type": "function_call_output", "call_id": "c", "output": "done"}
+
+    # At the end of the latest user message; it looks for the ends of earlier ones, too.
+    writes, reads = responses(
+        say("developer", "a", "b"), say("user", "q"), say("assistant", "a"), say("user", "r")
+    )
+    assert writes == {"input[3].content[0]": "30m"}
+    assert reads == {"input[0].content[1]", "input[1].content[0]", "input[3].content[0]"}
+
+    # Of tool results that follow each other, the last one counts.
+    writes, reads = responses(say("user", "q"), call, call, result, result)
+    assert writes == {"input[4]": "30m"} and reads == {"input[0].content[0]", "input[4]"}
+
+    # Four writes at most: the implicit one and the latest three.
+    marked = [say("user", str(i), mark=here) for i in range(6)]
+    writes, reads = responses(*marked, say("user", "last"))
+    assert list(writes) == [f"input[{i}].content[0]" for i in (6, 5, 4, 3)]
+    assert len(reads) == 7
+
+    # What is kept for 12 hours covers what comes before it.
+    writes, _ = responses(say("developer", "a", mark=here), say("user", "b", mark=all_day), say("user", "c"))
+    assert writes == {
+        "input[0].content[0]": "12h",
+        "input[1].content[0]": "12h",
+        "input[2].content[0]": "30m",
+    }
+
+    # In explicit mode, only the markers.
+    explicit = {"prompt_cache_options": {"mode": "explicit", "ttl": "12h"}}
+    writes, reads = responses(say("developer", "a", mark=here), say("user", "b"), **explicit)
+    assert writes == {"input[0].content[0]": "12h"} and reads == {"input[0].content[0]"}
+    assert responses(say("user", "b"), **explicit) == ({}, set())
+
+
+def test_breakpoints_in_the_parts_of_a_tool_result() -> None:
+    parts = [
+        {"type": "input_text", "text": "one", "prompt_cache_breakpoint": {"mode": "explicit"}},
+        {"type": "input_text", "text": "two"},
+    ]
+    writes, _ = responses({"type": "function_call_output", "call_id": "c", "output": parts})
+    assert set(writes) == {"input[0].output[0]", "input[0].output[1]"}

@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cachetap"
-version = "0.1.0"
-description = "A local proxy that records your LLM API traffic and explains every prompt-cache miss: what changed, where, and what it cost."
+version = "0.2.0"
+description = "Find the line that broke your prompt cache, what it cost, and the cheapest fix. A local proxy for the Claude and OpenAI APIs."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -25,6 +25,7 @@ classifiers = [
     "Topic :: Software Development :: Debuggers",
     "Topic :: System :: Monitoring",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
 ]
 dependencies = ["aiohttp>=3.9"]
 
@@ -41,6 +42,9 @@ Changelog = "https://github.com/lu666by/cachetap/blob/main/CHANGELOG.md"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cachetap"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["docs/assets"] # the README links to them on GitHub
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
