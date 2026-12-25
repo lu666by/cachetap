@@ -143,7 +143,9 @@ PowerShell, the variables are set with `$env:ANTHROPIC_BASE_URL = "http://127.0.
 | `cachetap plan` | What should I change, and what will it save? |
 | `cachetap html -o cache.html` | The same as a page |
 
-`--json` gives the first and the third to a script, `--since 2h` and `--model opus` select requests.
+`--json` gives the first and the third to a script, `--since 2h` and `--model opus` select requests. In the
+plan's JSON, `error` says how far the provider's rules are from your real bill: at 0.05 they give 5% more. A
+script can look at that before it trusts the savings.
 
 ## What usually breaks a cache
 

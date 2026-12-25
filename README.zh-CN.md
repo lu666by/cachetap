@@ -117,7 +117,7 @@ export OPENAI_BASE_URL=http://127.0.0.1:8787/v1
 | `cachetap plan` | 该改什么，能省多少？ |
 | `cachetap html -o cache.html` | 同样的内容，做成一个网页 |
 
-第一条和第三条加 `--json` 可以给脚本用；`--since 2h` 和 `--model opus` 用来筛选请求。
+第一条和第三条加 `--json` 可以给脚本用；`--since 2h` 和 `--model opus` 用来筛选请求。`plan` 的 JSON 里有一项 `error`，是按规则推算的费用和真实账单差多少：0.05 就是推算得高了 5%。脚本可以先看它，再决定信不信后面的节省数字。
 
 ## 缓存通常是怎么坏的
 
