@@ -29,6 +29,7 @@ jobs:
           python -m venv /tmp/wheel
           /tmp/wheel/bin/pip install dist/*.whl
           /tmp/wheel/bin/cachetap --version
+          /tmp/wheel/bin/cachetap demo > /dev/null
       - uses: actions/upload-artifact@v4
         with:
           name: dist
